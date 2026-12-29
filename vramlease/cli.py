@@ -4,6 +4,8 @@
     vramlease status                # show holders and the wait queue
     vramlease acquire 8000 --run python train.py   # hold 8 GiB for a command
 """
+from __future__ import annotations
+
 import argparse
 import json
 import subprocess
@@ -17,8 +19,11 @@ from .wire import LineReader, send_msg
 
 
 def cmd_serve(args):
+    if args.total_mb < 0:
+        print("--total-mb must be a positive integer", file=sys.stderr)
+        return 2
     total = args.total_mb or probe_total_mb()
-    if not total:
+    if not total or total <= 0:
         print("could not detect GPU VRAM via nvidia-smi; pass --total-mb", file=sys.stderr)
         return 2
     Broker(total, host=args.host, port=args.port).serve()
@@ -27,9 +32,14 @@ def cmd_serve(args):
 
 def cmd_status(args):
     sock = connect(args.host, args.port)
-    send_msg(sock, {"op": "status"})
-    status = LineReader(sock).read()
-    sock.close()
+    try:
+        send_msg(sock, {"op": "status"})
+        status = LineReader(sock).read()
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
     if status is None:
         print("no reply from broker", file=sys.stderr)
         return 1
@@ -52,8 +62,11 @@ def cmd_acquire(args):
                    timeout=args.timeout) as lease:
         print(f"granted lease {lease.id} ({args.vram_mb} MiB of {lease.total_mb} MiB)",
               file=sys.stderr)
-        if args.run:
-            return subprocess.call(args.run)
+        run_cmd = list(args.run) if args.run else []
+        if run_cmd and run_cmd[0] == "--":
+            run_cmd = run_cmd[1:]
+        if run_cmd:
+            return subprocess.call(run_cmd)
         try:
             while not lease.revoke_requested:
                 time.sleep(0.2)

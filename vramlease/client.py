@@ -10,6 +10,8 @@ The lease is the open socket; releasing it (or exiting the process) frees the
 VRAM on the broker. A tiny background thread watches for a `revoke` event so a
 preemptible job can notice it has been asked to step aside.
 """
+from __future__ import annotations
+
 import os
 import socket
 import sys
@@ -92,38 +94,45 @@ def acquire(vram_mb, name=None, priority=0, preemptible=False,
     """
     name = name or f"{os.path.basename(sys.argv[0]) or 'py'}:{os.getpid()}"
     sock = connect(host, port)
-    reader = LineReader(sock)
-    send_msg(sock, {
-        "op": "acquire",
-        "name": name,
-        "vram_mb": int(vram_mb),
-        "priority": int(priority),
-        "preemptible": bool(preemptible),
-    })
-    deadline = None if timeout is None else time.monotonic() + timeout
-    while True:
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                sock.close()
+    handed_off = False
+    try:
+        reader = LineReader(sock)
+        send_msg(sock, {
+            "op": "acquire",
+            "name": name,
+            "vram_mb": int(vram_mb),
+            "priority": int(priority),
+            "preemptible": bool(preemptible),
+        })
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("vramlease: timed out waiting for the GPU")
+                sock.settimeout(remaining)
+            try:
+                m = reader.read()
+            except socket.timeout:
                 raise TimeoutError("vramlease: timed out waiting for the GPU")
-            sock.settimeout(remaining)
-        try:
-            m = reader.read()
-        except socket.timeout:
-            sock.close()
-            raise TimeoutError("vramlease: timed out waiting for the GPU")
-        if m is None:
-            sock.close()
-            raise ConnectionError("vramlease: broker closed the connection")
-        event = m.get("event")
-        if event == "granted":
-            sock.settimeout(None)
-            return Lease(sock, m.get("lease_id"), m.get("total_mb"), reader)
-        if event == "error":
-            sock.close()
-            raise RuntimeError("vramlease: " + m.get("message", "error"))
-        # "queued" (and anything else) → keep waiting for the grant.
+            if m is None:
+                raise ConnectionError("vramlease: broker closed the connection")
+            if not isinstance(m, dict):
+                raise RuntimeError("vramlease: invalid broker response")
+            event = m.get("event")
+            if event == "granted":
+                sock.settimeout(None)
+                handed_off = True
+                return Lease(sock, m.get("lease_id"), m.get("total_mb"), reader)
+            if event == "error":
+                raise RuntimeError("vramlease: " + m.get("message", "error"))
+            # "queued" (and anything else) → keep waiting for the grant.
+    finally:
+        if not handed_off:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
 
 @contextmanager

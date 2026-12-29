@@ -17,6 +17,8 @@ Design in one breath:
 The whole thing is stdlib: one accept loop, one thread per connection, and a
 single lock + condition variable guarding the state.
 """
+from __future__ import annotations
+
 import itertools
 import logging
 import select
@@ -65,7 +67,9 @@ class Broker:
     """A GPU VRAM broker. Construct with a budget, then call `serve()`."""
 
     def __init__(self, total_mb, host="127.0.0.1", port=DEFAULT_PORT):
-        self.total_mb = int(total_mb)
+        if type(total_mb) is not int or total_mb <= 0:
+            raise ValueError("total_mb must be a positive integer")
+        self.total_mb = total_mb
         self.host = host
         self.port = port
         self.lock = threading.Lock()
@@ -91,10 +95,18 @@ class Broker:
         return sorted(self.waiters, key=self._rank).index(waiter) + 1
 
     def _schedule(self):
-        """Grant as many front waiters as fit; keep strict priority order."""
+        """Grant as many front waiters as fit; keep strict priority order.
+
+        Caller must hold ``self.lock``. Returns ``(conn, payload)`` revoke
+        messages that the caller must send outside ``self.lock``.
+        """
+        revokes = []
         self.waiters.sort(key=self._rank)
         while self.waiters:
             w = self.waiters[0]
+            if w.cancelled:
+                self.waiters.pop(0)
+                continue
             if w.vram_mb > self.total_mb:
                 w.error = f"request of {w.vram_mb} MiB exceeds the {self.total_mb} MiB budget"
                 self.waiters.pop(0)
@@ -111,11 +123,16 @@ class Broker:
             # Front waiter does not fit: try to make room, then stop. We never
             # grant a lower-priority waiter ahead of this one (no starvation of
             # high priority; the cost is head-of-line blocking, see README).
-            self._request_revokes(w)
+            revokes.extend(self._request_revokes(w))
             break
+        return revokes
 
     def _request_revokes(self, waiter):
-        """Ask lower-priority preemptible holders to release enough room."""
+        """Collect revoke messages for lower-priority preemptible holders.
+
+        Caller must hold ``self.lock``; messages are returned so the caller
+        sends them after releasing the lock.
+        """
         need = (self.used_mb + waiter.vram_mb) - self.total_mb
         candidates = sorted(
             (h for h in self.holders.values()
@@ -123,15 +140,14 @@ class Broker:
             key=lambda h: (h.priority, -h.vram_mb),  # lowest priority, biggest first
         )
         freed = 0
+        revokes = []
         for h in candidates:
             if freed >= need:
                 break
             h.revoked = True
             freed += h.vram_mb
-            try:
-                send_msg(h.conn, {"event": "revoke", "reason": "preempted", "lease_id": h.id})
-            except OSError:
-                pass
+            revokes.append((h.conn, {"event": "revoke", "reason": "preempted", "lease_id": h.id}))
+        return revokes
 
     # ----- connection handling -----
 
@@ -140,6 +156,9 @@ class Broker:
         try:
             msg = reader.read()
             if msg is None:
+                return
+            if not isinstance(msg, dict):
+                send_msg(conn, {"event": "error", "message": "message must be a JSON object"})
                 return
             op = msg.get("op")
             if op == "status":
@@ -157,31 +176,46 @@ class Broker:
                 pass
 
     def _handle_acquire(self, conn, reader, msg):
+        raw_vram = msg.get("vram_mb")
+        if type(raw_vram) is not int or raw_vram <= 0 or raw_vram > (1 << 62):
+            send_msg(conn, {"event": "error", "message": "vram_mb must be a positive integer"})
+            return
+        raw_priority = msg.get("priority", 0)
+        if type(raw_priority) is not int or abs(raw_priority) > (1 << 62):
+            send_msg(conn, {"event": "error", "message": "priority must be an integer"})
+            return
         w = _Waiter(
             next(self._seq),
             str(msg.get("name", "anon")),
-            int(msg.get("vram_mb", 0)),
-            int(msg.get("priority", 0)),
+            raw_vram,
+            raw_priority,
             bool(msg.get("preemptible", False)),
             conn,
         )
+        revokes = []
         with self.cond:
             self.waiters.append(w)
-            self._schedule()
+            revokes = self._schedule()
             if not (w.granted or w.error):
                 try:
                     send_msg(conn, {"event": "queued", "position": self._position(w)})
                 except OSError:
                     w.cancelled = True
-            while not (w.granted or w.error or w.cancelled):
-                self.cond.wait(0.25)
-                if not (w.granted or w.error) and not _alive(conn):
-                    w.cancelled = True
                     if w in self.waiters:
                         self.waiters.remove(w)
-            error, granted, lease_id = w.error, w.granted, w.lease_id
+        _send_revokes(revokes)
+        if not (w.granted or w.error or w.cancelled):
+            with self.cond:
+                while not (w.granted or w.error or w.cancelled):
+                    self.cond.wait(0.25)
+                    if not (w.granted or w.error) and not _alive(conn):
+                        w.cancelled = True
+                        if w in self.waiters:
+                            self.waiters.remove(w)
+        with self.cond:
+            error, granted, lease_id, cancelled = w.error, w.granted, w.lease_id, w.cancelled
 
-        if w.cancelled:
+        if cancelled:
             return
         if error:
             send_msg(conn, {"event": "error", "message": error})
@@ -195,14 +229,20 @@ class Broker:
             send_msg(conn, {"event": "granted", "lease_id": lease_id, "total_mb": self.total_mb})
             while True:
                 m = reader.read()
-                if m is None or m.get("op") == "release":
+                if m is None:
+                    break
+                if not isinstance(m, dict):
+                    continue
+                if m.get("op") == "release":
                     break
         except (OSError, ValueError):
             pass
         finally:
+            revokes = []
             with self.cond:
                 self.holders.pop(lease_id, None)
-                self._schedule()
+                revokes = self._schedule()
+            _send_revokes(revokes)
 
     def _send_status(self, conn):
         with self.lock:
@@ -257,6 +297,15 @@ class Broker:
                 pass
 
 
+def _send_revokes(revokes):
+    """Send collected revoke messages outside the broker lock."""
+    for conn, payload in revokes:
+        try:
+            send_msg(conn, payload)
+        except OSError:
+            pass
+
+
 def _alive(conn):
     """True unless the peer has closed the connection (checked without consuming)."""
     try:
@@ -266,6 +315,8 @@ def _alive(conn):
         conn.setblocking(False)
         try:
             return bool(conn.recv(1, socket.MSG_PEEK))
+        except BlockingIOError:
+            return True
         finally:
             conn.setblocking(True)
     except OSError:

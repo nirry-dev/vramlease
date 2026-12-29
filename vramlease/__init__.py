@@ -14,7 +14,7 @@ from .client import Lease, acquire, gpu_lease, connect, DEFAULT_PORT
 from .broker import Broker
 from .gpu import probe_total_mb, probe_free_mb
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __all__ = [
     "gpu_lease",
     "acquire",
