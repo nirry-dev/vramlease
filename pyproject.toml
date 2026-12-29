@@ -8,15 +8,20 @@ version = "0.1.0"
 description = "Cooperative GPU memory leasing for local processes — a tiny, dependency-free broker that lets several jobs share one GPU by VRAM budget."
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
-authors = [{ name = "Nirry" }]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Nirry", email = "labs@nirry.net" }]
 keywords = ["gpu", "vram", "cuda", "scheduler", "semaphore", "local-llm", "llama.cpp"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
-  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: System :: Hardware",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
@@ -27,6 +32,10 @@ vramlease = "vramlease.cli:main"
 [project.urls]
 Homepage = "https://nirry.net"
 Source = "https://github.com/nirry-dev/vramlease"
+Issues = "https://github.com/nirry-dev/vramlease/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["vramlease"]
+
+[tool.hatch.build.targets.sdist]
+include = ["vramlease", "tests", "examples", "README.md", "LICENSE", "CITATION.cff"]
