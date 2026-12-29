@@ -62,7 +62,7 @@ them a `revoke` and lets them stop cleanly at a checkpoint. It never kills a job
 ## Install
 
 ```bash
-pip install vramlease          # once published
+pip install vramlease
 # or, from a checkout:
 pip install -e .
 ```

@@ -69,7 +69,9 @@ class BrokerTest(unittest.TestCase):
         done = threading.Event()
 
         def contender(name, priority):
-            lease = self.acquire(4000, name=name, priority=priority, timeout=5)
+            # 5000 MiB each against an 8000 MiB budget ensures only one fits at a time,
+            # so client observation order deterministically reflects broker grant order.
+            lease = self.acquire(5000, name=name, priority=priority, timeout=5)
             order.append(name)
             if len(order) == 2:
                 done.set()
