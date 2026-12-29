@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vramlease"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cooperative GPU memory leasing for local processes — a tiny, dependency-free broker that lets several jobs share one GPU by VRAM budget."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -38,4 +38,4 @@ Issues = "https://github.com/nirry-dev/vramlease/issues"
 packages = ["vramlease"]
 
 [tool.hatch.build.targets.sdist]
-include = ["vramlease", "tests", "examples", "README.md", "LICENSE", "CITATION.cff"]
+include = ["vramlease", "tests", "examples", "README.md", "CHANGELOG.md", "LICENSE", "CITATION.cff"]
